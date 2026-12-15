@@ -1,0 +1,167 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+jobs:
+  quality:
+    name: Lint, Tests, Build & Compose
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Run 6 test suites (tsx)
+        run: npm test
+
+      - name: Run Vitest suite
+        run: npx vitest --run
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify entry bundle size and absence of server secrets
+        run: |
+          set -euo pipefail
+          max_bytes=650000
+          largest_entry=0
+          for f in dist/assets/index-*.js; do
+            size=$(stat -c%s "$f")
+            echo "$f -> $size bytes"
+            if [ "$size" -gt "$largest_entry" ]; then
+              largest_entry=$size
+            fi
+          done
+          if [ "$largest_entry" -le 0 ] || [ "$largest_entry" -ge "$max_bytes" ]; then
+            echo "ERROR: entry chunk size ($largest_entry) exceeds $max_bytes bytes"
+            exit 1
+          fi
+          if grep -rnE "SUPABASE_SERVICE_ROLE_KEY|ADMIN_PASSWORD" dist/assets/; then
+            echo "ERROR: server secret name found in client bundle"
+            exit 1
+          fi
+
+      - name: Validate deploy_remote.sh syntax
+        run: bash -n scripts/deploy_remote.sh
+
+      - name: Validate Docker Compose configurations (all modes)
+        run: |
+          set -euo pipefail
+          cleanup_files=()
+          cleanup() {
+            for p in "${cleanup_files[@]}"; do
+              rm -f "$p"
+            done
+          }
+          trap cleanup EXIT
+
+          if [ ! -f .env ]; then
+            : > .env
+            cleanup_files+=(".env")
+          fi
+          if [ ! -f deploy/recommend.env ]; then
+            mkdir -p deploy
+            : > deploy/recommend.env
+            cleanup_files+=("deploy/recommend.env")
+          fi
+
+          env -u CLOUDFLARED_TUNNEL_TOKEN docker compose -f docker-compose.yml -f docker-compose.dev.yml config --quiet
+          CLOUDFLARED_TUNNEL_TOKEN=ci-dummy docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile tunnel config --quiet
+          APP_IMAGE=ghcr.io/andresfischer-edu/recommendar@sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+            docker compose -f docker-compose.yml -f docker-compose.staging.yml config --quiet
+          APP_DOMAIN=example.com \
+            APP_IMAGE=ghcr.io/andresfischer-edu/recommendar@sha256:0000000000000000000000000000000000000000000000000000000000000000 \
+            docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+
+  security:
+    name: Secret & Dependency Scan
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Scan git history for leaked secrets (Gitleaks)
+        run: |
+          docker run --rm -v "${{ github.workspace }}:/repo:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.30.0 git --verbose --redact /repo
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install production dependencies
+        run: npm ci --omit=dev
+
+      - name: Audit production dependencies (critical, blocking)
+        run: npm audit --omit=dev --audit-level=critical
+
+      - name: Audit production dependencies (high, advisory)
+        continue-on-error: true
+        run: npm audit --omit=dev --audit-level=high
+
+  docker-check:
+    name: Container Build & Trivy Scan
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Build runtime image locally for scanning
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: runtime
+          push: false
+          load: true
+          tags: recommend-app:ci-check
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Scan runtime image for CRITICAL vulnerabilities (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: recommend-app:ci-check
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Scan runtime image for HIGH vulnerabilities (advisory)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: recommend-app:ci-check
+          format: table
+          severity: HIGH
+          ignore-unfixed: true
+          exit-code: "0"

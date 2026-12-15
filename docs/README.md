@@ -27,6 +27,7 @@ con dos tipos de documentos:
 | Documento | Contenido |
 | --- | --- |
 | [PRODUCCION_SEGURIDAD_Y_PERSISTENCIA.md](PRODUCCION_SEGURIDAD_Y_PERSISTENCIA.md) | Producción, seguridad, persistencia Supabase, variables de entorno y despliegue. |
+| [CI_CD_Y_SEGURIDAD.md](CI_CD_Y_SEGURIDAD.md) | Pipeline GitHub Actions (`ci.yml`, `deploy.yml`), GHCR inmutable por digest, Cloudflare Access y checklists de seguridad. |
 | [DESPLIEGUE_DEV_CLOUDFLARE_TUNNEL.md](DESPLIEGUE_DEV_CLOUDFLARE_TUNNEL.md) | Despliegue real de dev/staging en Oracle + Docker + Cloudflare Tunnel, con comandos de operación y verificación. |
 | [PLAYBOOK_TECNICO.md](PLAYBOOK_TECNICO.md) | Bugs conocidos, alignment de la DB desplegada, flujos de negocio corregidos y comandos. |
 | [PLANES_PREMIUM_Y_RECLAMO_DE_LUGARES.md](PLANES_PREMIUM_Y_RECLAMO_DE_LUGARES.md) | Modelo de suscripciones (free/pro/premium), solicitud Premium, reclamo de lugares y persistencia SQL. |

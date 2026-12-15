@@ -160,7 +160,7 @@ flowchart TD
 - [x] **C2 — Caché de Google Places**: implementado `PlacesTtlCache` en memoria en `src/server/placesProxy.ts` (TTL 15 min para `/api/places/search` y 60 min para `/api/places/details`). *(Opcional futuro: persistencia en tabla `google_place` o caché distribuida en Worker).*
 - [x] **C3 — Fotos fuera de la DB**: implementado en Bloque 4 con buckets `avatars` y `verification-docs` en Supabase Storage + flujo en `DashboardView`/`ProfileIdentityTab`. *(Pendiente solo migración de registros heredados si existieran base64 previos).*
 - [ ] **C4 — Rate limit compartido**: extraer el `Map` en memoria a Upstash/Redis o al Worker.
-- [ ] **C5 — `render`/guía de despliegue**: documentar Cloudflare + Pages + Oracle paso a paso.
+- [x] **C5 — `render`/guía de despliegue**: documentado en `DESPLIEGUE_DEV_CLOUDFLARE_TUNNEL.md` (Oracle + Docker + Cloudflare Tunnel) y `CI_CD_Y_SEGURIDAD.md` (CI/CD GHCR + Cloudflare Access + promoción por digest). *(Opcional futuro: mover SPA a Cloudflare Pages si se desacopla del origen).*
 - [x] **C6 — Cabeceras de seguridad/estáticos** implementadas en `server.ts` (`X-Content-Type-Options`, `Referrer-Policy`, `X-XSS-Protection`, `Permissions-Policy`, `Strict-Transport-Security` en producción y cache control en origen).
 
 ---

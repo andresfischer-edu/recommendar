@@ -123,7 +123,7 @@ Ver [`supabase/README.md`](supabase/README.md) y [`docs/PLANES_PREMIUM_Y_RECLAMO
 ## Documentación
 
 Toda la documentación vive en un solo directorio, `docs/`, que reúne **specs de diseño** y
-**documentación operativa del estado actual**. **Ver [`docs/README.md`](docs/README.md) como índice.**
+**documentación operativa del estado actual**. **Ver [`docs/README.md`](docs/README.md) como índice** y [`docs/CI_CD_Y_SEGURIDAD.md`](docs/CI_CD_Y_SEGURIDAD.md) para el pipeline CI/CD y la operación en GitHub Pro.
 
 ## Testing
 

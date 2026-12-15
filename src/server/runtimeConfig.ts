@@ -111,3 +111,20 @@ export function resolveClientIp(req: ClientIpRequestLike, trustProxy: number | f
 
   return req.socket?.remoteAddress || 'unknown';
 }
+
+/**
+ * Returns true when `APP_NOINDEX=true` (recommended for dev/staging environments).
+ */
+export function shouldBlockSearchIndexing(env: NodeJS.ProcessEnv = process.env): boolean {
+  return (env.APP_NOINDEX || '').trim().toLowerCase() === 'true';
+}
+
+/**
+ * Generates `/robots.txt` dynamically according to environment indexability.
+ */
+export function buildRobotsTxt(blockIndexing: boolean): string {
+  if (blockIndexing) {
+    return 'User-agent: *\nDisallow: /\n';
+  }
+  return ['User-agent: *', 'Allow: /', 'Disallow: /admin', 'Disallow: /dashboard', 'Disallow: /api/', ''].join('\n');
+}

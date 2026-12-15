@@ -1,0 +1,35 @@
+# =============================================================================
+# Entorno de STAGING / DEV público controlado (`dev.recommend.ar` en VM Oracle).
+# -----------------------------------------------------------------------------
+# Usa la imagen inmutable construida en CI (no compila en la VM).
+#
+#   APP_IMAGE=ghcr.io/andresfischer-edu/recommendar@sha256:... \
+#   docker compose -f docker-compose.yml -f docker-compose.staging.yml up -d
+# =============================================================================
+services:
+  app:
+    image: "${APP_IMAGE:?definí APP_IMAGE (ej: ghcr.io/andresfischer-edu/recommendar@sha256:...)}"
+    env_file:
+      - path: .env
+        required: true
+    environment:
+      APP_NOINDEX: "true"
+      APP_VERSION: ${APP_VERSION:-staging}
+    restart: always
+
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    restart: always
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:-}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - web

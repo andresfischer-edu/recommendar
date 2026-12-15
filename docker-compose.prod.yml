@@ -13,14 +13,20 @@
 # =============================================================================
 services:
   app:
+    image: "${APP_IMAGE:?definí APP_IMAGE (ej: ghcr.io/andresfischer-edu/recommendar@sha256:...)}"
     env_file:
       - path: ./deploy/recommend.env
         required: true
+    environment:
+      APP_NOINDEX: ${APP_NOINDEX:-false}
+      APP_VERSION: ${APP_VERSION:-prod}
     restart: always
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       app:
         condition: service_healthy
@@ -33,6 +39,24 @@ services:
       - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
+    networks:
+      - web
+
+  cloudflared:
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    restart: always
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:-}
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    read_only: true
+    depends_on:
+      app:
+        condition: service_healthy
     networks:
       - web
 

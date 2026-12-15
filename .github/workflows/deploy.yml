@@ -1,0 +1,422 @@
+name: Build & Deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Entorno destino del despliegue
+        required: true
+        type: choice
+        default: staging
+        options:
+          - staging
+          - production
+      image_digest:
+        description: Digest sha256 opcional para promover una imagen ya validada (ej. sha256:...)
+        required: false
+        type: string
+        default: ""
+      run_migrations:
+        description: Ejecutar migraciones incrementales (npm run db:migrate) antes del deploy
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-${{ inputs.target || 'staging' }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify before build
+    if: ${{ !inputs.image_digest }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Run 6 test suites (tsx)
+        run: npm test
+
+      - name: Run Vitest suite
+        run: npx vitest --run
+
+  build-and-push:
+    name: Build & Push ARM64 Image (GHCR)
+    needs: verify
+    if: ${{ !inputs.image_digest }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image_ref: ${{ steps.resolve.outputs.image_ref }}
+      app_version: ${{ steps.resolve.outputs.app_version }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up QEMU (linux/arm64)
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=sha,prefix=sha-
+            type=raw,value=edge,enable={{is_default_branch}}
+
+      - name: Build and push linux/arm64 image
+        id: push
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          target: runtime
+          platforms: linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Resolve immutable image reference
+        id: resolve
+        env:
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          repo_lower=$(printf '%s' "$REPO_NAME" | tr '[:upper:]' '[:lower:]')
+          app_version="sha-${GITHUB_SHA::7}"
+          image_ref="ghcr.io/${repo_lower}@${IMAGE_DIGEST}"
+          echo "image_ref=${image_ref}" >> "$GITHUB_OUTPUT"
+          echo "app_version=${app_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Scan published image for CRITICAL vulnerabilities (blocking)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.resolve.outputs.image_ref }}
+          format: table
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Scan published image for HIGH vulnerabilities (advisory)
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ steps.resolve.outputs.image_ref }}
+          format: table
+          severity: HIGH
+          ignore-unfixed: true
+          exit-code: "0"
+
+      - name: Summarize built image digest
+        env:
+          IMAGE_REF: ${{ steps.resolve.outputs.image_ref }}
+          IMAGE_DIGEST: ${{ steps.push.outputs.digest }}
+          APP_VERSION: ${{ steps.resolve.outputs.app_version }}
+        run: |
+          {
+            echo "### Imagen ARM64 publicada en GHCR"
+            echo "- **Referencia inmutable:** \`$IMAGE_REF\`"
+            echo "- **Digest (para promover a production):** \`$IMAGE_DIGEST\`"
+            echo "- **APP_VERSION:** \`$APP_VERSION\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  resolve-image:
+    name: Resolve Target Image
+    needs: [verify, build-and-push]
+    if: >-
+      always() && (
+        (github.event_name == 'workflow_dispatch' && inputs.image_digest != '' && needs.verify.result == 'skipped' && needs.build-and-push.result == 'skipped') ||
+        (needs.verify.result == 'success' && needs.build-and-push.result == 'success')
+      )
+    runs-on: ubuntu-latest
+    outputs:
+      image_ref: ${{ steps.pick.outputs.image_ref }}
+      app_version: ${{ steps.pick.outputs.app_version }}
+    steps:
+      - name: Validate or forward immutable image reference
+        id: pick
+        env:
+          INPUT_DIGEST: ${{ inputs.image_digest }}
+          BUILT_REF: ${{ needs.build-and-push.outputs.image_ref }}
+          BUILT_VERSION: ${{ needs.build-and-push.outputs.app_version }}
+          REPO_NAME: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ -n "$INPUT_DIGEST" ]; then
+            if ! printf '%s' "$INPUT_DIGEST" | grep -qE '^sha256:[a-f0-9]{64}$'; then
+              echo "ERROR: image_digest inválido. Esperado sha256:<64 hex chars>." >&2
+              exit 1
+            fi
+            repo_lower=$(printf '%s' "$REPO_NAME" | tr '[:upper:]' '[:lower:]')
+            echo "image_ref=ghcr.io/${repo_lower}@${INPUT_DIGEST}" >> "$GITHUB_OUTPUT"
+            echo "app_version=digest-${INPUT_DIGEST:7:12}" >> "$GITHUB_OUTPUT"
+          else
+            if [ -z "$BUILT_REF" ]; then
+              echo "ERROR: image_ref construido vacío." >&2
+              exit 1
+            fi
+            echo "image_ref=${BUILT_REF}" >> "$GITHUB_OUTPUT"
+            echo "app_version=${BUILT_VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
+  deploy-staging:
+    name: Deploy to Staging
+    needs: resolve-image
+    if: >-
+      (github.event_name == 'workflow_dispatch' && inputs.target == 'staging') ||
+      (github.event_name == 'push' && vars.AUTO_DEPLOY_STAGING == 'true')
+    runs-on: ubuntu-latest
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_PUBLIC_URL || 'https://dev.recommend.ar' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify required staging SSH configuration
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+        run: |
+          for v in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS; do
+            if [ -z "${!v:-}" ]; then
+              echo "ERROR: falta secret obligatorio $v en environment staging." >&2
+              exit 1
+            fi
+          done
+
+      - name: Setup Node.js 24 (for optional DB migrations)
+        if: ${{ inputs.run_migrations == true }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Run incremental database migrations (staging)
+        if: ${{ inputs.run_migrations == true }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ]; then
+            echo "ERROR: run_migrations=true requiere secret DATABASE_URL en staging." >&2
+            exit 1
+          fi
+          npm ci
+          npm run db:migrate
+
+      - name: Deploy immutable image over SSH (staging)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          GHCR_USER: ${{ vars.GHCR_USERNAME || github.repository_owner }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          APP_IMAGE: ${{ needs.resolve-image.outputs.image_ref }}
+          APP_VERSION: ${{ needs.resolve-image.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          SSH_PORT="${SSH_PORT:-22}"
+          KNOWN_HOSTS_FILE="$(mktemp)"
+          trap 'rm -f "$KNOWN_HOSTS_FILE"; [ -n "${SSH_AGENT_PID:-}" ] && ssh-agent -k >/dev/null 2>&1 || true' EXIT
+
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
+          chmod 600 "$KNOWN_HOSTS_FILE"
+
+          eval "$(ssh-agent -s)" >/dev/null
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add - >/dev/null
+
+          SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE")
+          SCP_OPTS=(-P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE")
+
+          REMOTE_HOME="$(ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" 'printf %s "$HOME"')"
+          DEPLOY_DIR="${DEPLOY_DIR:-apps/recommend.ar}"
+          case "$DEPLOY_DIR" in
+            "~/"*) DEPLOY_DIR="${REMOTE_HOME}/${DEPLOY_DIR#~/}" ;;
+            "~") DEPLOY_DIR="${REMOTE_HOME}" ;;
+            /*) ;;
+            *) DEPLOY_DIR="${REMOTE_HOME}/${DEPLOY_DIR}" ;;
+          esac
+
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${DEPLOY_DIR}/scripts' '${DEPLOY_DIR}/deploy'"
+          scp "${SCP_OPTS[@]}" docker-compose.yml docker-compose.staging.yml "${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}/"
+          scp "${SCP_OPTS[@]}" scripts/deploy_remote.sh "${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}/scripts/"
+
+          if [ -n "${GHCR_READ_TOKEN:-}" ]; then
+            printf '%s' "$GHCR_READ_TOKEN" | ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          fi
+
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \
+            "DEPLOY_ENV=staging APP_IMAGE='$APP_IMAGE' APP_VERSION='$APP_VERSION' DEPLOY_DIR='$DEPLOY_DIR' bash '${DEPLOY_DIR}/scripts/deploy_remote.sh'"
+
+      - name: External HTTPS smoke test (staging)
+        env:
+          HEALTH_URL: ${{ vars.STAGING_HEALTH_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HEALTH_URL" ]; then
+            echo "STAGING_HEALTH_URL no definida; smoke test HTTP externo omitido."
+            exit 0
+          fi
+          headers=()
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+            headers+=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          fi
+          curl -fsS --retry 3 --retry-delay 5 "${headers[@]}" "$HEALTH_URL"
+
+  deploy-production:
+    name: Deploy to Production
+    needs: resolve-image
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.target == 'production' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PROD_PUBLIC_URL || 'https://recommend.ar' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify required production configuration
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          PROD_DOMAIN: ${{ vars.PROD_DOMAIN }}
+        run: |
+          for v in SSH_HOST SSH_USER SSH_PRIVATE_KEY SSH_KNOWN_HOSTS PROD_DOMAIN; do
+            if [ -z "${!v:-}" ]; then
+              echo "ERROR: falta configuración obligatoria $v en environment production." >&2
+              exit 1
+            fi
+          done
+
+      - name: Setup Node.js 24 (for optional DB migrations)
+        if: ${{ inputs.run_migrations == true }}
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Run incremental database migrations (production)
+        if: ${{ inputs.run_migrations == true }}
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ]; then
+            echo "ERROR: run_migrations=true requiere secret DATABASE_URL en production." >&2
+            exit 1
+          fi
+          npm ci
+          npm run db:migrate
+
+      - name: Deploy immutable image over SSH (production)
+        env:
+          SSH_HOST: ${{ secrets.SSH_HOST }}
+          SSH_PORT: ${{ secrets.SSH_PORT }}
+          SSH_USER: ${{ secrets.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          GHCR_USER: ${{ vars.GHCR_USERNAME || github.repository_owner }}
+          GHCR_READ_TOKEN: ${{ secrets.GHCR_READ_TOKEN }}
+          DEPLOY_DIR: ${{ vars.DEPLOY_DIR }}
+          PROD_DOMAIN: ${{ vars.PROD_DOMAIN }}
+          COMPOSE_PROFILES: ${{ vars.PROD_COMPOSE_PROFILES }}
+          APP_IMAGE: ${{ needs.resolve-image.outputs.image_ref }}
+          APP_VERSION: ${{ needs.resolve-image.outputs.app_version }}
+        run: |
+          set -euo pipefail
+          SSH_PORT="${SSH_PORT:-22}"
+          KNOWN_HOSTS_FILE="$(mktemp)"
+          trap 'rm -f "$KNOWN_HOSTS_FILE"; [ -n "${SSH_AGENT_PID:-}" ] && ssh-agent -k >/dev/null 2>&1 || true' EXIT
+
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$KNOWN_HOSTS_FILE"
+          chmod 600 "$KNOWN_HOSTS_FILE"
+
+          eval "$(ssh-agent -s)" >/dev/null
+          printf '%s\n' "$SSH_PRIVATE_KEY" | tr -d '\r' | ssh-add - >/dev/null
+
+          SSH_OPTS=(-p "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE")
+          SCP_OPTS=(-P "$SSH_PORT" -o BatchMode=yes -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$KNOWN_HOSTS_FILE")
+
+          REMOTE_HOME="$(ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" 'printf %s "$HOME"')"
+          DEPLOY_DIR="${DEPLOY_DIR:-apps/recommend.ar}"
+          case "$DEPLOY_DIR" in
+            "~/"*) DEPLOY_DIR="${REMOTE_HOME}/${DEPLOY_DIR#~/}" ;;
+            "~") DEPLOY_DIR="${REMOTE_HOME}" ;;
+            /*) ;;
+            *) DEPLOY_DIR="${REMOTE_HOME}/${DEPLOY_DIR}" ;;
+          esac
+
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "mkdir -p '${DEPLOY_DIR}/scripts' '${DEPLOY_DIR}/deploy'"
+          scp "${SCP_OPTS[@]}" docker-compose.yml docker-compose.prod.yml "${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}/"
+          scp "${SCP_OPTS[@]}" deploy/Caddyfile "${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}/deploy/"
+          scp "${SCP_OPTS[@]}" scripts/deploy_remote.sh "${SSH_USER}@${SSH_HOST}:${DEPLOY_DIR}/scripts/"
+
+          if [ -n "${GHCR_READ_TOKEN:-}" ]; then
+            printf '%s' "$GHCR_READ_TOKEN" | ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" "docker login ghcr.io -u '$GHCR_USER' --password-stdin"
+          fi
+
+          ssh "${SSH_OPTS[@]}" "${SSH_USER}@${SSH_HOST}" \
+            "DEPLOY_ENV=production APP_IMAGE='$APP_IMAGE' APP_VERSION='$APP_VERSION' APP_DOMAIN='$PROD_DOMAIN' COMPOSE_PROFILES='$COMPOSE_PROFILES' DEPLOY_DIR='$DEPLOY_DIR' bash '${DEPLOY_DIR}/scripts/deploy_remote.sh'"
+
+      - name: External HTTPS smoke test (production)
+        env:
+          HEALTH_URL: ${{ vars.PROD_HEALTH_URL }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "$HEALTH_URL" ]; then
+            echo "PROD_HEALTH_URL no definida; smoke test HTTP externo omitido."
+            exit 0
+          fi
+          headers=()
+          if [ -n "${CF_ACCESS_CLIENT_ID:-}" ] && [ -n "${CF_ACCESS_CLIENT_SECRET:-}" ]; then
+            headers+=(-H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET")
+          fi
+          curl -fsS --retry 3 --retry-delay 5 "${headers[@]}" "$HEALTH_URL"

@@ -11,9 +11,11 @@ import {
 import { PlacesTtlCache } from '../server/placesProxy';
 import {
   buildPublicRuntimeConfig,
+  buildRobotsTxt,
   injectRuntimeConfigIntoHtml,
   parseTrustProxySetting,
   resolveClientIp,
+  shouldBlockSearchIndexing,
 } from '../server/runtimeConfig';
 
 const root = path.resolve(new URL('../..', import.meta.url).pathname);
@@ -348,6 +350,45 @@ console.log('\n─── TEST GROUP: Runtime Config Injection & Trust Proxy Hard
     ) === '10.0.0.5',
     'resolveClientIp ignores forwarding headers when trustProxy is false'
   );
+
+  assert(shouldBlockSearchIndexing({ APP_NOINDEX: 'true' }) === true, 'shouldBlockSearchIndexing returns true for APP_NOINDEX=true');
+  assert(shouldBlockSearchIndexing({ APP_NOINDEX: 'false' }) === false, 'shouldBlockSearchIndexing returns false for APP_NOINDEX=false');
+  assert(shouldBlockSearchIndexing({}) === false, 'shouldBlockSearchIndexing defaults to false');
+
+  const blockedRobots = buildRobotsTxt(true);
+  const publicRobots = buildRobotsTxt(false);
+  assert(blockedRobots.includes('Disallow: /') && !blockedRobots.includes('Allow: /'), 'buildRobotsTxt(true) blocks entire site');
+  assert(publicRobots.includes('Allow: /') && publicRobots.includes('Disallow: /admin'), 'buildRobotsTxt(false) allows root while hiding /admin');
+}
+
+console.log('\n─── TEST GROUP: CI/CD Supply Chain & Container Hardening ───');
+{
+  const requiredCiFiles = [
+    '.github/workflows/ci.yml',
+    '.github/workflows/deploy.yml',
+    '.github/dependabot.yml',
+    'docker-compose.staging.yml',
+    'scripts/deploy_remote.sh',
+  ];
+  for (const relPath of requiredCiFiles) {
+    assert(fs.existsSync(path.join(root, relPath)), `${relPath} exists`);
+  }
+
+  for (const wf of ['.github/workflows/ci.yml', '.github/workflows/deploy.yml']) {
+    const wfContent = fs.readFileSync(path.join(root, wf), 'utf-8');
+    const usesLines = wfContent
+      .split('\n')
+      .map((l) => l.trim())
+      .filter((l) => /^(- )?uses:\s*/.test(l));
+    assert(usesLines.length > 0, `${wf} declares GitHub Actions uses: steps`);
+    const allPinned = usesLines.every((l) => /@[a-f0-9]{40}\b/.test(l));
+    assert(allPinned, `All actions in ${wf} are pinned to 40-char commit SHAs`);
+  }
+
+  const baseCompose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf-8');
+  assert(baseCompose.includes('no-new-privileges:true'), 'docker-compose.yml enforces no-new-privileges:true');
+  assert(baseCompose.includes('cap_drop:') && baseCompose.includes('- ALL'), 'docker-compose.yml drops ALL capabilities');
+  assert(baseCompose.includes('read_only: true'), 'docker-compose.yml sets read_only: true root filesystem');
 }
 
 console.log('\n══════════════════════════════════════════════════════════════════');

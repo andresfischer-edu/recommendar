@@ -18,15 +18,19 @@ import { injectSocialMetaIntoHtml, resolveRouteSocialMeta } from './src/server/o
 import { registerGooglePlacesRoutes } from './src/server/placesProxy';
 import {
   buildPublicRuntimeConfig,
+  buildRobotsTxt,
   injectRuntimeConfigIntoHtml,
   parseTrustProxySetting,
   resolveClientIp,
+  shouldBlockSearchIndexing,
 } from './src/server/runtimeConfig';
 
 dotenv.config();
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const APP_NOINDEX = shouldBlockSearchIndexing(process.env);
+const APP_VERSION = (process.env.APP_VERSION || '').trim();
 
 // Detrás de Cloudflare/Tunnel/Caddy el servidor recibe conexiones HTTP internas;
 // TRUST_PROXY acepta "true" (1 salto) o un entero 1..5 para confiar de forma acotada
@@ -43,6 +47,9 @@ app.use((req, res, next) => {
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.setHeader('X-XSS-Protection', '1; mode=block');
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=(self), payment=()');
+  if (APP_NOINDEX) {
+    res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+  }
   if (process.env.NODE_ENV === 'production') {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   }
@@ -1461,7 +1468,17 @@ const getGoogleMapsApiKey = (): string => {
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
-  res.json({ status: 'ok', time: new Date().toISOString() });
+  res.json({
+    status: 'ok',
+    time: new Date().toISOString(),
+    ...(APP_VERSION ? { version: APP_VERSION } : {}),
+  });
+});
+
+// Dynamic robots.txt controlled by APP_NOINDEX (blocks crawlers in dev/staging)
+app.get('/robots.txt', (_req, res) => {
+  res.setHeader('Cache-Control', 'public, max-age=3600');
+  res.type('text/plain; charset=utf-8').send(buildRobotsTxt(APP_NOINDEX));
 });
 
 // ------------------------------------------------------------------------------
