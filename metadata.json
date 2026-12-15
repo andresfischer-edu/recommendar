@@ -1,0 +1,8 @@
+{
+  "name": "Remix Remix Recommend.ar",
+  "description": "Plataforma de identidad y reputación profesional verificada basada en recomendaciones reales y portabilidad de prestigio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,18 @@
+# =============================================================================
+# Recommend.ar — Caddy para DESARROLLO local (sin ACME, HTTP en :8080).
+# -----------------------------------------------------------------------------
+# Simula el borde de producción: inyecta X-Forwarded-Proto: https para que el
+# server (NODE_ENV=production) sirva el SPA sin forzar el redirect a HTTPS
+# (en local no hay TLS). El endpoint /api/health está exceptuado en server.ts,
+# así que el health check de Caddy también pasa por HTTP plano.
+# =============================================================================
+:8080 {
+	encode gzip
+
+	reverse_proxy app:3000 {
+		header_up X-Forwarded-Proto https
+		health_uri /api/health
+		health_interval 30s
+		health_timeout 5s
+	}
+}

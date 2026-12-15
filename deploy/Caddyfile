@@ -1,0 +1,36 @@
+# =============================================================================
+# Recommend.ar — reverse proxy con TLS automático (Let's Encrypt vía Caddy).
+# -----------------------------------------------------------------------------
+# Requisitos para producción:
+#   - El DNS de {$APP_DOMAIN} apunta a la IP pública de la VM.
+#   - Puertos 80 y 443 abiertos en la Security List / firewall de Oracle.
+#   - La variable APP_DOMAIN llega desde docker-compose.prod.yml.
+#
+# Para probar Caddy en local:  APP_DOMAIN=localhost ... (Caddy usa su CA interna
+# y sirve https://localhost con certificado autofirmado).
+# =============================================================================
+
+{$APP_DOMAIN} {
+	encode zstd gzip
+
+	# Cabeceras de seguridad en el borde (HSTS requiere TLS: Caddy lo gestiona)
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Proxy hacia el contenedor de la app, con health check activo del upstream.
+	# Si un upstream está caído, Caddy no le manda tráfico (base para blue/green).
+	reverse_proxy app:3000 {
+		health_uri /api/health
+		health_interval 30s
+		health_timeout 5s
+	}
+
+	log {
+		output stdout
+		format console
+	}
+}

@@ -1,0 +1,53 @@
+# =============================================================================
+# Entorno de DESARROLLO local con paridad de producción.
+# -----------------------------------------------------------------------------
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+#   → http://localhost:8080   (Caddy delante, igual que en prod)
+#
+# Construye la MISMA imagen (target `runtime`) que usa producción y toma las
+# variables del `.env` local (ignorado por git) si existe. Caddy inyecta
+# X-Forwarded-Proto: https para que el server (NODE_ENV=production) no fuerce el
+# redirect a HTTPS, ya que en local no hay TLS.
+#
+# Con Cloudflare Tunnel (dev/staging público):
+#   docker compose -f docker-compose.yml -f docker-compose.dev.yml --profile tunnel up -d --build
+# Requiere CLOUDFLARED_TUNNEL_TOKEN en .env o en el entorno.
+# =============================================================================
+services:
+  app:
+    build:
+      context: .
+      target: runtime
+    image: recommend-app:dev
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      APP_PUBLIC_URL: ${APP_PUBLIC_URL:-http://localhost:8080}
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:8080:8080"
+    volumes:
+      - ./deploy/Caddyfile.dev:/etc/caddy/Caddyfile:ro
+    networks:
+      - web
+
+  cloudflared:
+    # Puede fijarse un tag concreto con CLOUDFLARED_IMAGE en .env
+    image: ${CLOUDFLARED_IMAGE:-cloudflare/cloudflared:latest}
+    restart: unless-stopped
+    profiles: ["tunnel"]
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARED_TUNNEL_TOKEN:-}
+    depends_on:
+      app:
+        condition: service_healthy
+    networks:
+      - web

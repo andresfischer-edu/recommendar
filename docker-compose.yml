@@ -1,0 +1,39 @@
+# =============================================================================
+# Recommend.ar — compose base (servicio `app`)
+# -----------------------------------------------------------------------------
+# No se usa solo: siempre se combina con un override de entorno, para que el
+# MISMO artefacto corra en dev y prod y solo cambie la configuración.
+#
+#   Desarrollo (build local):  docker compose -f docker-compose.yml -f docker-compose.dev.yml up --build
+#   Producción (imagen CI):    docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Requiere Docker Compose v2.24+ (soporte de `env_file` con `required`).
+# =============================================================================
+name: recommend
+
+services:
+  app:
+    # En dev apunta a una imagen local; en prod, a la imagen promovida desde GHCR.
+    image: ${APP_IMAGE:-recommend-app:local}
+    environment:
+      NODE_ENV: production
+    expose:
+      - "3000"
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    networks:
+      - web
+
+networks:
+  web: {}

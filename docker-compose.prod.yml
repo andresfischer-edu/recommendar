@@ -1,0 +1,41 @@
+# =============================================================================
+# Entorno de PRODUCCIÓN (VM en Oracle Cloud).
+# -----------------------------------------------------------------------------
+# La imagen NO se construye acá: se promueve la misma que validó staging,
+# referenciando su tag inmutable (SHA del commit o vX.Y.Z).
+#
+#   APP_DOMAIN=app.tu-dominio.com \
+#   APP_IMAGE=ghcr.io/andresfischer-edu/recommendar:<sha|vX.Y.Z> \
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+#
+# Migraciones (job aparte, usa el target `migrate`):
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm migrate
+# =============================================================================
+services:
+  app:
+    env_file:
+      - path: ./deploy/recommend.env
+        required: true
+    restart: always
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    environment:
+      APP_DOMAIN: "${APP_DOMAIN:?definí APP_DOMAIN (ej: app.tu-dominio.com)}"
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    networks:
+      - web
+
+volumes:
+  caddy_data: {}
+  caddy_config: {}

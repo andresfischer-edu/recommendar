@@ -1,0 +1,18 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+
+# Entorno real de despliegue (nunca versionar; ver deploy/recommend.env.example)
+deploy/recommend.env
+
+# Credenciales locales auxiliares (nunca versionar)
+gthb
+
+# Datasets con datos personales reales (solo locales; regenerables con scripts/seed_top_200*)
+data/seed-top-200-profesionales.json
+supabase/seed_top_200.sql
