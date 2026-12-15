@@ -9,7 +9,7 @@
 # =============================================================================
 
 # ---------------------------------- 1. Builder ---------------------------------
-FROM node:24-bookworm-slim AS builder
+FROM node:26-bookworm-slim AS builder
 WORKDIR /app
 
 # Capa de dependencias (cacheable si no cambian los lockfiles)
@@ -21,7 +21,7 @@ COPY . .
 RUN npm run build
 
 # ---------------------------------- 2. Runtime ---------------------------------
-FROM node:24-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 ENV NODE_ENV=production
 WORKDIR /app
 
